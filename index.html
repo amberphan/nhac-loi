@@ -33,6 +33,11 @@ h1{font-size:20px;margin:4px 0 0}
 .note{color:var(--mut);font-size:13px;line-height:1.45;margin:0}
 select{flex:1;min-width:0;background:#0f0f15;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:9px 8px;font:14px inherit}
 #mscan{padding:9px 12px;border-radius:10px;background:#2c2c3b;font-size:14px;white-space:nowrap}
+#tmtr{flex:1;height:8px;border-radius:4px;background:#3a3a48;overflow:hidden;min-width:40px}
+#tlvl{display:block;height:100%;width:0;background:var(--ok);transition:width .06s}
+#mtest{padding:9px 12px;border-radius:10px;background:#2c2c3b;font-size:14px;white-space:nowrap}
+#mtest.rec{background:var(--acc)}
+#tplay{width:100%;height:36px}
 #err{display:none;background:#3a1820;border:1px solid #6b2a37;color:#ffb3bd;border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.4}
 
 /* ---------- Màn hình quay ---------- */
@@ -96,6 +101,8 @@ select{flex:1;min-width:0;background:#0f0f15;color:var(--txt);border:1px solid v
     <div class="row"><label>Âm lượng mic</label><input id="o-mic" type="range" min="50" max="400" step="10" value="200"><output id="v-mic"></output></div>
     <div class="row"><label>Micro</label><select id="o-mdev"><option value="">Tự động (mặc định)</option></select><button id="mscan" type="button">Dò mic</button></div>
     <div class="row"><label></label><span class="note" id="mnote">Cắm mic ngoài trước, rồi bấm Dò mic.</span></div>
+    <div class="row"><label>Test mic</label><button id="mtest" type="button">🎙 Thu thử 5 giây</button><span id="tmtr"><i id="tlvl"></i></span></div>
+    <div class="row" id="trow" style="display:none"><label></label><div style="flex:1;min-width:0"><audio id="tplay" controls playsinline></audio><div class="note" id="tres" style="margin-top:6px"></div></div></div>
     <div class="row"><label>Lọc tiếng ồn</label><div class="chk"><span class="note">Tắt nếu giọng bị đục</span><input id="o-ns" type="checkbox" checked></div></div>
     <div class="row"><label>Camera</label>
       <div class="seg" id="seg-cam"><button data-v="user" class="on">Trước</button><button data-v="environment">Sau</button></div></div>
@@ -238,10 +245,9 @@ function closeAudio(){
   try{if(A.nodes){A.nodes.forEach(n=>{try{n.disconnect()}catch(e){}})}}catch(e){}
   A.nodes=null;A.an=null;S.aTrack=null;
 }
-function buildAudio(){
-  closeAudio();
-  const tr=S.stream?S.stream.getAudioTracks():[];
-  if(!tr.length||!ensureAC())return;
+function makeChain(stream){
+  const tr=stream?stream.getAudioTracks():[];
+  if(!tr.length||!ensureAC())return null;
   try{
     const c=A.ctx;
     const src=c.createMediaStreamSource(new MediaStream([tr[0]]));
@@ -254,9 +260,13 @@ function buildAudio(){
     const dst=c.createMediaStreamDestination();dst.channelCount=1;dst.channelCountMode='explicit';
     const an=c.createAnalyser();an.fftSize=512;
     src.connect(hp);hp.connect(lo);lo.connect(pk);pk.connect(cp);cp.connect(g);g.connect(lm);lm.connect(dst);lm.connect(an);
-    A.nodes=[src,hp,lo,pk,cp,g,lm,an];A.an=an;A.buf=new Uint8Array(an.fftSize);
-    S.aTrack=dst.stream.getAudioTracks()[0]||null;
-  }catch(e){closeAudio()}
+    return {nodes:[src,hp,lo,pk,cp,g,lm,an],an:an,buf:new Uint8Array(an.fftSize),track:dst.stream.getAudioTracks()[0]||null};
+  }catch(e){return null}
+}
+function buildAudio(){
+  closeAudio();
+  const r=makeChain(S.stream);
+  if(r){A.nodes=r.nodes;A.an=r.an;A.buf=r.buf;S.aTrack=r.track}
 }
 let _m=0;
 function meter(){
@@ -294,23 +304,102 @@ S.micId=store.get('nl2_mdev','');
 if(navigator.mediaDevices&&navigator.mediaDevices.addEventListener){navigator.mediaDevices.addEventListener('devicechange',()=>{listMics();if($('stage').classList.contains('on')&&!S.recording)flash('Thiết bị âm thanh vừa thay đổi')})}
 listMics();
 
+
+// ---- test mic: thu thử 5 giây rồi phát lại
+const T={on:false,rec:null,stream:null,chain:null,url:null,raf:0};
+function aMime(){for(const m of ['audio/mp4','audio/webm;codecs=opus','audio/webm']){try{if(MediaRecorder.isTypeSupported(m))return m}catch(e){}}return ''}
+async function micTest(){
+  if(T.on){T.stop&&T.stop();return}
+  if(!window.MediaRecorder||!navigator.mediaDevices){$('tres').textContent='Trình duyệt không hỗ trợ.';$('trow').style.display='flex';return}
+  S.mic=+$('o-mic').value;S.ns=$('o-ns').checked;ensureAC();
+  const aud={echoCancellation:false,noiseSuppression:S.ns,autoGainControl:true,channelCount:1,sampleRate:{ideal:48000}};
+  let st=null,fell=false;
+  const tries=[];if(S.micId)tries.push({...aud,deviceId:{exact:S.micId}});tries.push(aud);
+  for(let i=0;i<tries.length&&!st;i++){
+    try{st=await navigator.mediaDevices.getUserMedia({audio:tries[i]});fell=!!S.micId&&i>0}
+    catch(e){if(e&&e.name==='NotAllowedError'){$('trow').style.display='flex';$('tplay').style.display='none';$('tres').textContent='Chưa được cấp quyền micro. Hãy cho phép micro cho trang này rồi thử lại.';return}}
+  }
+  if(!st){$('trow').style.display='flex';$('tplay').style.display='none';$('tres').textContent='Không mở được micro.';return}
+  listMics();
+  const label=(st.getAudioTracks()[0]||{}).label||'không rõ tên';
+  const ch=makeChain(st);
+  const track=ch&&ch.track?ch.track:st.getAudioTracks()[0];
+  const mime=aMime(),chunks=[];
+  let rec;
+  try{rec=new MediaRecorder(new MediaStream([track]),mime?{mimeType:mime,audioBitsPerSecond:128000}:{})}catch(e){st.getTracks().forEach(t=>t.stop());$('tres').textContent='Không thu thử được: '+e.message;$('trow').style.display='flex';return}
+  rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+  T.on=true;T.rec=rec;T.stream=st;T.chain=ch;
+  $('mtest').classList.add('rec');$('trow').style.display='flex';$('tplay').style.display='none';
+  let peak=0,rmsMax=0,frames=0,sumRms=0;const RS=[];const t0=Date.now();
+  const stopAll=()=>{
+    if(!T.on)return;T.on=false;cancelAnimationFrame(T.raf);
+    try{rec.stop()}catch(e){}
+    st.getTracks().forEach(t=>t.stop());
+    if(ch)ch.nodes.forEach(n=>{try{n.disconnect()}catch(e){}});
+    $('mtest').classList.remove('rec');$('mtest').textContent='🎙 Thu thử 5 giây';$('tlvl').style.width='0';
+  };
+  T.stop=stopAll;
+  rec.onstop=()=>{
+    const avg=frames?sumRms/frames:0;RS.sort((a,b)=>a-b);rmsMax=RS.length?RS[Math.floor(RS.length*0.9)]:0;
+    let msg='Mic: '+label+(fell?' (không thấy mic đã chọn, dùng mic mặc định)':'')+'. ';
+    if(peak<0.04)msg+='⚠ Gần như không nghe thấy gì. Kiểm tra đã chọn đúng mic, nói gần hơn hoặc tăng Âm lượng mic.';
+    else if(peak>=0.97)msg+='⚠ Âm bị vỡ (quá to). Hãy giảm Âm lượng mic.';
+    else if(rmsMax<0.10)msg+='Hơi nhỏ. Nên tăng Âm lượng mic hoặc nói gần micro hơn.';
+    else if(rmsMax>0.45)msg+='Hơi to. Nên giảm Âm lượng mic một chút.';
+    else msg+='✓ Mức âm tốt.';
+    if(avg>0.02&&rmsMax<avg*1.8)msg+=' Tiếng nền khá lớn, hãy thử bật Lọc tiếng ồn.';
+    $('tres').textContent=msg;
+    if(chunks.length){
+      if(T.url)URL.revokeObjectURL(T.url);
+      T.url=URL.createObjectURL(new Blob(chunks,{type:(rec.mimeType||mime||'audio/webm').split(';')[0]}));
+      const pl=$('tplay');pl.src=T.url;pl.style.display='block';try{pl.load();const p=pl.play();if(p&&p.catch)p.catch(()=>{})}catch(e){}
+    }
+  };
+  rec.start();
+  const loopT=()=>{
+    if(!T.on)return;
+    if(ch&&ch.an){
+      ch.an.getByteTimeDomainData(ch.buf);let s2=0,pk=0;
+      for(let i=0;i<ch.buf.length;i++){const d=(ch.buf[i]-128)/128;s2+=d*d;const a=Math.abs(d);if(a>pk)pk=a}
+      const r=Math.sqrt(s2/ch.buf.length);peak=Math.max(peak,pk);RS.push(r);sumRms+=r;frames++;
+      $('tlvl').style.width=Math.min(100,Math.round(r*380))+'%';
+    }
+    const left=5-(Date.now()-t0)/1000;
+    $('mtest').textContent='■ Đang thu… '+Math.max(0,Math.ceil(left))+'s (bấm để dừng)';
+    if(left<=0){stopAll();return}
+    T.raf=requestAnimationFrame(loopT);
+  };
+  loopT();
+}
+$('mtest').onclick=micTest;
+
 // ---- camera
 async function openCam(){
   closeCam();
   const aud={echoCancellation:false,noiseSuppression:S.ns,autoGainControl:true,channelCount:1,sampleRate:{ideal:48000}};
   const vid={facingMode:{ideal:S.facing},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
-  const tries=[];
-  if(S.micId)tries.push([{...aud,deviceId:{exact:S.micId}},vid]);
-  tries.push([aud,vid]);tries.push([aud,true]);
-  let lastErr=null,fell=false;
-  for(let i=0;i<tries.length;i++){
-    try{S.stream=await navigator.mediaDevices.getUserMedia({audio:tries[i][0],video:tries[i][1]});fell=!!S.micId&&i>0;lastErr=null;break}
-    catch(e){lastErr=e;if(e&&e.name==='NotAllowedError')throw new Error('Bạn chưa cho phép camera/micro. Hãy bật quyền trong cài đặt trình duyệt rồi thử lại.')}
+  const gum=c=>navigator.mediaDevices.getUserMedia(c);
+  const denied='Bạn chưa cho phép camera/micro. Hãy bật quyền trong cài đặt trình duyệt rồi thử lại.';
+  // 1) xin MICRO riêng (đúng mic đã chọn), 2) xin CAMERA riêng, rồi ghép lại
+  let as=null,fell=false,lastErr=null;
+  const at=[];if(S.micId)at.push({...aud,deviceId:{exact:S.micId}});at.push(aud);at.push(true);
+  for(let i=0;i<at.length&&!as;i++){
+    try{as=await gum({audio:at[i]});fell=!!S.micId&&i>0}
+    catch(e){lastErr=e;if(e&&e.name==='NotAllowedError')throw new Error(denied)}
   }
-  if(!S.stream)throw new Error('Không mở được camera: '+((lastErr&&(lastErr.message||lastErr.name))||''));
+  if(!as)throw new Error('Không mở được micro: '+((lastErr&&(lastErr.message||lastErr.name))||''));
+  let vs=null;
+  try{vs=await gum({video:vid})}
+  catch(e){
+    if(e&&e.name==='NotAllowedError'){as.getTracks().forEach(t=>t.stop());throw new Error(denied)}
+    try{vs=await gum({video:true})}
+    catch(e2){as.getTracks().forEach(t=>t.stop());throw new Error('Không mở được camera: '+(e2.message||e2.name))}
+  }
+  S.stream=new MediaStream([...vs.getVideoTracks(),...as.getAudioTracks()]);
   const at0=S.stream.getAudioTracks()[0];
+  let st={};try{st=at0.getSettings()||{}}catch(e){}
   S.micLabel=at0?(at0.label||'không rõ tên'):'không có micro';
-  S.micFell=fell;
+  S.micFell=fell||!!(S.micId&&st.deviceId&&st.deviceId!==S.micId);
   if(at0)at0.onended=()=>{flash('Micro bị ngắt. Bấm Thoát rồi mở lại.')};
   listMics();
   buildAudio();
