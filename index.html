@@ -104,6 +104,7 @@ select{flex:1;min-width:0;background:#0f0f15;color:var(--txt);border:1px solid v
     <div class="row"><label>Test mic</label><button id="mtest" type="button">🎙 Thu thử 5 giây</button><span id="tmtr"><i id="tlvl"></i></span></div>
     <div class="row" id="trow" style="display:none"><label></label><div style="flex:1;min-width:0"><audio id="tplay" controls playsinline></audio><div class="note" id="tres" style="margin-top:6px"></div></div></div>
     <div class="row"><label>Lọc tiếng ồn</label><div class="chk"><span class="note">Tắt nếu giọng bị đục</span><input id="o-ns" type="checkbox" checked></div></div>
+    <div class="row"><label>Chất lượng</label><div class="seg" id="seg-q"><button data-v="720">720p</button><button data-v="1080" class="on">1080p</button><button data-v="max">Tối đa</button></div></div>
     <div class="row"><label>Camera</label>
       <div class="seg" id="seg-cam"><button data-v="user" class="on">Trước</button><button data-v="environment">Sau</button></div></div>
     <div class="row"><label>Đếm ngược</label>
@@ -154,7 +155,7 @@ select{flex:1;min-width:0;background:#0f0f15;color:var(--txt);border:1px solid v
 <script>
 (function(){
 const $=id=>document.getElementById(id);
-const S={stream:null,facing:'user',rec:null,chunks:[],recording:false,scrolling:false,pos:0,last:0,speed:50,size:28,sm:40,wh:25,mic:200,ns:true,aTrack:null,micId:'',beauty:false,cd:3,blob:null,url:null,mime:'',t0:0,tick:null,wake:null};
+const S={stream:null,facing:'user',rec:null,chunks:[],recording:false,scrolling:false,pos:0,last:0,speed:50,size:28,sm:40,wh:25,mic:200,ns:true,aTrack:null,micId:'',q:'1080',res:'',beauty:false,cd:3,blob:null,url:null,mime:'',t0:0,tick:null,wake:null};
 
 // ---- lưu cài đặt cục bộ
 const store={get(k,d){try{const v=localStorage.getItem(k);return v===null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
@@ -162,7 +163,7 @@ $('script').value=store.get('nl_script','');
 ['speed','size','shade','smooth','white','mic'].forEach(k=>{const el=$('o-'+k);el.value=store.get('nl2_'+k,el.value);const out=$('v-'+k);const f=()=>{out.textContent=(k==='shade'||k==='smooth'||k==='white'||k==='mic')?el.value+'%':el.value;store.set('nl2_'+k,el.value)};el.addEventListener('input',f);f()});
 $('o-flip').checked=store.get('nl2_flip','0')==='1';$('o-ns').checked=store.get('nl2_ns','1')==='1';
 function seg(id,key,cb){const box=$(id);const saved=store.get(key,null);if(saved!==null)[...box.children].forEach(b=>b.classList.toggle('on',b.dataset.v===saved));box.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...box.children].forEach(x=>x.classList.toggle('on',x===b));store.set(key,b.dataset.v);cb&&cb(b.dataset.v)})}
-seg('seg-cam','nl2_cam');seg('seg-cd','nl2_cd');
+seg('seg-cam','nl2_cam');seg('seg-cd','nl2_cd');seg('seg-q','nl2_q');
 const segVal=id=>($(id).querySelector('.on')||{dataset:{}}).dataset.v;
 
 function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('on',s.id===id))}
@@ -210,7 +211,7 @@ function initGL(){
 function beautyFrame(){
   const v=$('cam'),gl=B.gl,cv=B.cv;
   if(v.readyState>=2&&v.videoWidth){
-    const w=v.videoWidth,h=v.videoHeight;
+    const k=Math.min(1,1920/Math.max(v.videoWidth,v.videoHeight));const w=Math.round(v.videoWidth*k),h=Math.round(v.videoHeight*k);
     if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h)}
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,v);
     gl.uniform2f(B.u.px,1/w,1/h);gl.uniform1f(B.u.sm,S.sm/100);gl.uniform1f(B.u.wh,S.wh/100);
@@ -377,7 +378,8 @@ $('mtest').onclick=micTest;
 async function openCam(){
   closeCam();
   const aud={echoCancellation:false,noiseSuppression:S.ns,autoGainControl:true,channelCount:1,sampleRate:{ideal:48000}};
-  const vid={facingMode:{ideal:S.facing},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
+  const dim=S.q==='max'?{width:{ideal:3840},height:{ideal:2160}}:S.q==='720'?{width:{ideal:1280},height:{ideal:720}}:{width:{ideal:1920},height:{ideal:1080}};
+  const vid={facingMode:{ideal:S.facing},...dim,frameRate:{ideal:30,max:30}};
   const gum=c=>navigator.mediaDevices.getUserMedia(c);
   const denied='Bạn chưa cho phép camera/micro. Hãy bật quyền trong cài đặt trình duyệt rồi thử lại.';
   // 1) xin MICRO riêng (đúng mic đã chọn), 2) xin CAMERA riêng, rồi ghép lại
@@ -396,6 +398,7 @@ async function openCam(){
     catch(e2){as.getTracks().forEach(t=>t.stop());throw new Error('Không mở được camera: '+(e2.message||e2.name))}
   }
   S.stream=new MediaStream([...vs.getVideoTracks(),...as.getAudioTracks()]);
+  {const vt0=vs.getVideoTracks()[0];let vx={};try{vx=(vt0&&vt0.getSettings())||{}}catch(e){}S.res=vx.width?(vx.width+'×'+vx.height):''}
   const at0=S.stream.getAudioTracks()[0];
   let st={};try{st=at0.getSettings()||{}}catch(e){}
   S.micLabel=at0?(at0.label||'không rõ tên'):'không có micro';
@@ -466,7 +469,7 @@ $('swap').onclick=async()=>{
 
 $('go').onclick=async()=>{
   store.set('nl_script',$('script').value);store.set('nl2_flip',$('o-flip').checked?'1':'0');
-  S.mic=+$('o-mic').value;S.ns=$('o-ns').checked;store.set('nl2_ns',S.ns?'1':'0');ensureAC();S.sm=+$('o-smooth').value;S.wh=+$('o-white').value;S.speed=+$('o-speed').value;S.size=+$('o-size').value;S.cd=+segVal('seg-cd');S.facing=segVal('seg-cam')||'user';
+  S.mic=+$('o-mic').value;S.ns=$('o-ns').checked;store.set('nl2_ns',S.ns?'1':'0');ensureAC();S.sm=+$('o-smooth').value;S.wh=+$('o-white').value;S.speed=+$('o-speed').value;S.size=+$('o-size').value;S.cd=+segVal('seg-cd');S.facing=segVal('seg-cam')||'user';S.q=segVal('seg-q')||'1080';
   err('');
   try{await openCam()}catch(e){err(e.message);return}
   show('stage');setBeauty(store.get('nl2_beauty','1')==='1'&&(S.sm>0||S.wh>0));render();sc.scrollTop=0;S.pos=0;setScrolling(false);lock();
@@ -508,7 +511,7 @@ function startRec(){
   if(S.beauty&&$('bc').captureStream){try{vt=$('bc').captureStream(30).getVideoTracks()}catch(e){vt=S.stream.getVideoTracks()}}
   const at=S.aTrack?[S.aTrack]:S.stream.getAudioTracks();
   const src=new MediaStream([...vt,...at]);
-  const opt={videoBitsPerSecond:4e6,audioBitsPerSecond:128000};if(S.mime)opt.mimeType=S.mime;
+  const opt={videoBitsPerSecond:S.q==='max'?2e7:S.q==='720'?5e6:1e7,audioBitsPerSecond:128000};if(S.mime)opt.mimeType=S.mime;
   try{S.rec=new MediaRecorder(src,opt)}
   catch(e){try{S.rec=new MediaRecorder(src)}catch(e2){flash('Lỗi: '+e2.message);return}}
   S.mime=S.rec.mimeType||S.mime||'video/webm';
@@ -532,7 +535,7 @@ function finishRec(){
   S.blob=new Blob(S.chunks,{type:S.mime.split(';')[0]||'video/webm'});
   if(S.url)URL.revokeObjectURL(S.url);S.url=URL.createObjectURL(S.blob);
   const rv=$('rv');rv.src=S.url;
-  $('rinfo').textContent=fmt(dur)+' · '+(S.blob.size/1048576).toFixed(1)+' MB · '+(S.blob.type.includes('mp4')?'MP4':'WebM');
+  $('rinfo').textContent=fmt(dur)+(S.res?' · '+S.res:'')+' · '+(S.blob.size/1048576).toFixed(1)+' MB · '+(S.blob.type.includes('mp4')?'MP4':'WebM');
   show('review');
 }
 function fname(){const d=new Date(),p=n=>String(n).padStart(2,'0');return 'video-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+(S.blob.type.includes('mp4')?'.mp4':'.webm')}
