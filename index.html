@@ -54,6 +54,8 @@ h1{font-size:20px;margin:4px 0 0}
 .top{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;justify-content:space-between;padding:max(10px,env(safe-area-inset-top)) 12px 8px;z-index:3}
 .pill{background:rgba(20,20,28,.8);border-radius:999px;padding:9px 14px;font-size:14px}
 #timer{font-variant-numeric:tabular-nums;display:flex;gap:8px;align-items:center}
+#mtr{width:34px;height:6px;border-radius:3px;background:#3a3a48;overflow:hidden;display:inline-block}
+#lvl{display:block;height:100%;width:0;background:var(--ok);transition:width .08s}
 #dot{width:10px;height:10px;border-radius:50%;background:var(--acc);display:none;animation:bl 1s infinite}
 @keyframes bl{50%{opacity:.25}}
 .bar{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:10px 12px max(14px,env(safe-area-inset-bottom));display:flex;align-items:center;justify-content:space-between;background:linear-gradient(transparent,rgba(0,0,0,.75) 35%)}
@@ -89,6 +91,8 @@ h1{font-size:20px;margin:4px 0 0}
     <div class="row"><label>Độ mờ nền</label><input id="o-shade" type="range" min="0" max="85" step="5" value="45"><output id="v-shade"></output></div>
     <div class="row"><label>Làm mịn da</label><input id="o-smooth" type="range" min="0" max="100" step="5" value="40"><output id="v-smooth"></output></div>
     <div class="row"><label>Làm trắng da</label><input id="o-white" type="range" min="0" max="100" step="5" value="25"><output id="v-white"></output></div>
+    <div class="row"><label>Âm lượng mic</label><input id="o-mic" type="range" min="50" max="400" step="10" value="200"><output id="v-mic"></output></div>
+    <div class="row"><label>Lọc tiếng ồn</label><div class="chk"><span class="note">Tắt nếu giọng bị đục</span><input id="o-ns" type="checkbox" checked></div></div>
     <div class="row"><label>Camera</label>
       <div class="seg" id="seg-cam"><button data-v="user" class="on">Trước</button><button data-v="environment">Sau</button></div></div>
     <div class="row"><label>Đếm ngược</label>
@@ -109,7 +113,7 @@ h1{font-size:20px;margin:4px 0 0}
   <div id="guide"></div>
   <div class="top">
     <button class="pill" id="exit">✕ Thoát</button>
-    <div class="pill" id="timer"><span id="dot"></span><span id="tm">00:00</span></div>
+    <div class="pill" id="timer"><span id="dot"></span><span id="tm">00:00</span><span id="mtr"><i id="lvl"></i></span></div>
     <div class="grp"><button class="pill" id="bty">✨ Đẹp</button><button class="pill" id="swap">⟲ Cam</button></div>
   </div>
   <div id="tip"><span id="tiptxt">Chạm vào chữ để chạy / dừng</span></div>
@@ -139,13 +143,13 @@ h1{font-size:20px;margin:4px 0 0}
 <script>
 (function(){
 const $=id=>document.getElementById(id);
-const S={stream:null,facing:'user',rec:null,chunks:[],recording:false,scrolling:false,pos:0,last:0,speed:50,size:28,sm:40,wh:25,beauty:false,cd:3,blob:null,url:null,mime:'',t0:0,tick:null,wake:null};
+const S={stream:null,facing:'user',rec:null,chunks:[],recording:false,scrolling:false,pos:0,last:0,speed:50,size:28,sm:40,wh:25,mic:200,ns:true,aTrack:null,beauty:false,cd:3,blob:null,url:null,mime:'',t0:0,tick:null,wake:null};
 
 // ---- lưu cài đặt cục bộ
 const store={get(k,d){try{const v=localStorage.getItem(k);return v===null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 $('script').value=store.get('nl_script','');
-['speed','size','shade','smooth','white'].forEach(k=>{const el=$('o-'+k);el.value=store.get('nl2_'+k,el.value);const out=$('v-'+k);const f=()=>{out.textContent=(k==='shade'||k==='smooth'||k==='white')?el.value+'%':el.value;store.set('nl2_'+k,el.value)};el.addEventListener('input',f);f()});
-$('o-flip').checked=store.get('nl2_flip','0')==='1';
+['speed','size','shade','smooth','white','mic'].forEach(k=>{const el=$('o-'+k);el.value=store.get('nl2_'+k,el.value);const out=$('v-'+k);const f=()=>{out.textContent=(k==='shade'||k==='smooth'||k==='white'||k==='mic')?el.value+'%':el.value;store.set('nl2_'+k,el.value)};el.addEventListener('input',f);f()});
+$('o-flip').checked=store.get('nl2_flip','0')==='1';$('o-ns').checked=store.get('nl2_ns','1')==='1';
 function seg(id,key,cb){const box=$(id);const saved=store.get(key,null);if(saved!==null)[...box.children].forEach(b=>b.classList.toggle('on',b.dataset.v===saved));box.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...box.children].forEach(x=>x.classList.toggle('on',x===b));store.set(key,b.dataset.v);cb&&cb(b.dataset.v)})}
 seg('seg-cam','nl2_cam');seg('seg-cd','nl2_cd');
 const segVal=id=>($(id).querySelector('.on')||{dataset:{}}).dataset.v;
@@ -216,10 +220,53 @@ function setBeauty(on){
   if(!on)B.run=false;
 }
 
+
+// ---- âm thanh: lọc tiếng ồn, tăng âm lượng, làm rõ giọng
+const A={ctx:null,nodes:null,an:null,buf:null};
+function ensureAC(){
+  try{
+    if(!A.ctx){const C=window.AudioContext||window.webkitAudioContext;if(C)A.ctx=new C()}
+    if(A.ctx&&A.ctx.state==='suspended')A.ctx.resume();
+  }catch(e){}
+  return A.ctx;
+}
+function closeAudio(){
+  try{if(A.nodes){A.nodes.forEach(n=>{try{n.disconnect()}catch(e){}})}}catch(e){}
+  A.nodes=null;A.an=null;S.aTrack=null;
+}
+function buildAudio(){
+  closeAudio();
+  const tr=S.stream?S.stream.getAudioTracks():[];
+  if(!tr.length||!ensureAC())return;
+  try{
+    const c=A.ctx;
+    const src=c.createMediaStreamSource(new MediaStream([tr[0]]));
+    const hp=c.createBiquadFilter();hp.type='highpass';hp.frequency.value=90;hp.Q.value=.7;
+    const pk=c.createBiquadFilter();pk.type='peaking';pk.frequency.value=3000;pk.Q.value=.9;pk.gain.value=3;
+    const lo=c.createBiquadFilter();lo.type='lowshelf';lo.frequency.value=200;lo.gain.value=-2;
+    const cp=c.createDynamicsCompressor();cp.threshold.value=-30;cp.knee.value=20;cp.ratio.value=3.5;cp.attack.value=.005;cp.release.value=.2;
+    const g=c.createGain();g.gain.value=S.mic/100;
+    const lm=c.createDynamicsCompressor();lm.threshold.value=-3;lm.knee.value=0;lm.ratio.value=20;lm.attack.value=.001;lm.release.value=.05;
+    const dst=c.createMediaStreamDestination();dst.channelCount=1;dst.channelCountMode='explicit';
+    const an=c.createAnalyser();an.fftSize=512;
+    src.connect(hp);hp.connect(lo);lo.connect(pk);pk.connect(cp);cp.connect(g);g.connect(lm);lm.connect(dst);lm.connect(an);
+    A.nodes=[src,hp,lo,pk,cp,g,lm,an];A.an=an;A.buf=new Uint8Array(an.fftSize);
+    S.aTrack=dst.stream.getAudioTracks()[0]||null;
+  }catch(e){closeAudio()}
+}
+let _m=0;
+function meter(){
+  if(!A.an||(++_m%3))return;
+  A.an.getByteTimeDomainData(A.buf);
+  let s=0;for(let i=0;i<A.buf.length;i++){const d=(A.buf[i]-128)/128;s+=d*d}
+  const r=Math.sqrt(s/A.buf.length);
+  $('lvl').style.width=Math.min(100,Math.round(r*380))+'%';
+}
+
 // ---- camera
 async function openCam(){
   closeCam();
-  const base={audio:{echoCancellation:true,noiseSuppression:true}};
+  const base={audio:{echoCancellation:false,noiseSuppression:S.ns,autoGainControl:true,channelCount:1,sampleRate:{ideal:48000}}};
   const vid={facingMode:{ideal:S.facing},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
   try{S.stream=await navigator.mediaDevices.getUserMedia({...base,video:vid})}
   catch(e){
@@ -227,10 +274,11 @@ async function openCam(){
     try{S.stream=await navigator.mediaDevices.getUserMedia({...base,video:true})}
     catch(e2){throw new Error('Không mở được camera: '+(e2.message||e2.name))}
   }
+  buildAudio();
   const v=$('cam');v.srcObject=S.stream;v.classList.toggle('mirror',S.facing==='user');$('bc').classList.toggle('mirror',S.facing==='user');
   try{await v.play()}catch(e){}
 }
-function closeCam(){if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}}
+function closeCam(){closeAudio();if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}}
 
 async function lock(){try{if('wakeLock' in navigator)S.wake=await navigator.wakeLock.request('screen')}catch(e){}}
 function unlock(){try{S.wake&&S.wake.release()}catch(e){}S.wake=null}
@@ -262,6 +310,7 @@ function loop(t){
     S.pos+=S.speed*dt;sc.scrollTop=S.pos;
     if(sc.scrollTop+sc.clientHeight>=sc.scrollHeight-2){setScrolling(false)}
   }
+  meter();
   S.raf=requestAnimationFrame(loop);
 }
 const sc=$('scroller');
@@ -289,7 +338,7 @@ $('swap').onclick=async()=>{
 
 $('go').onclick=async()=>{
   store.set('nl_script',$('script').value);store.set('nl2_flip',$('o-flip').checked?'1':'0');
-  S.sm=+$('o-smooth').value;S.wh=+$('o-white').value;S.speed=+$('o-speed').value;S.size=+$('o-size').value;S.cd=+segVal('seg-cd');S.facing=segVal('seg-cam')||'user';
+  S.mic=+$('o-mic').value;S.ns=$('o-ns').checked;store.set('nl2_ns',S.ns?'1':'0');ensureAC();S.sm=+$('o-smooth').value;S.wh=+$('o-white').value;S.speed=+$('o-speed').value;S.size=+$('o-size').value;S.cd=+segVal('seg-cd');S.facing=segVal('seg-cam')||'user';
   err('');
   try{await openCam()}catch(e){err(e.message);return}
   show('stage');setBeauty(store.get('nl2_beauty','1')==='1'&&(S.sm>0||S.wh>0));render();sc.scrollTop=0;S.pos=0;setScrolling(false);lock();
@@ -316,6 +365,7 @@ function countdown(n){
 $('rec').onclick=async()=>{
   if(!window.MediaRecorder||!S.stream){flash('Không quay được trên trình duyệt này');return}
   if(S.recording){stopRec();return}
+  ensureAC();
   $('rec').disabled=true;
   await countdown(S.cd);
   $('rec').disabled=false;
@@ -323,9 +373,12 @@ $('rec').onclick=async()=>{
 };
 function startRec(){
   S.chunks=[];S.mime=pickMime();
-  let src=S.stream;
-  if(S.beauty&&$('bc').captureStream){try{const cs=$('bc').captureStream(30);src=new MediaStream([...cs.getVideoTracks(),...S.stream.getAudioTracks()])}catch(e){src=S.stream}}
-  try{S.rec=new MediaRecorder(src,S.mime?{mimeType:S.mime,videoBitsPerSecond:4e6}:{})}
+  let vt=S.stream.getVideoTracks();
+  if(S.beauty&&$('bc').captureStream){try{vt=$('bc').captureStream(30).getVideoTracks()}catch(e){vt=S.stream.getVideoTracks()}}
+  const at=S.aTrack?[S.aTrack]:S.stream.getAudioTracks();
+  const src=new MediaStream([...vt,...at]);
+  const opt={videoBitsPerSecond:4e6,audioBitsPerSecond:128000};if(S.mime)opt.mimeType=S.mime;
+  try{S.rec=new MediaRecorder(src,opt)}
   catch(e){try{S.rec=new MediaRecorder(src)}catch(e2){flash('Lỗi: '+e2.message);return}}
   S.mime=S.rec.mimeType||S.mime||'video/webm';
   S.rec.ondataavailable=e=>{if(e.data&&e.data.size)S.chunks.push(e.data)};
